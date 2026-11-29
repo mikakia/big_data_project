@@ -188,10 +188,10 @@ def main():
     spark = create_spark()
     df = load_data(spark)
     train_df, test_df = preprocess(df, spark)
-    random_forest_classifier(train_df, test_df)              # baseline
+    #random_forest_classifier(train_df, test_df)              # baseline
     random_forest_classifier(train_df, test_df, numTrees=100, maxDepth=15, best=True) # best
     #random_forest_classifier(train_df, test_df, tune=True)   # grid search
-    mlp_classifier(train_df, test_df)                        # baseline
+    #mlp_classifier(train_df, test_df)                        # baseline
     mlp_classifier(train_df, test_df, layers=[10, 64, 32, 3], maxIter=200, best=True) # best
     #mlp_classifier(train_df, test_df, tune=True)             # grid search
 
