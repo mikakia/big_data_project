@@ -11,6 +11,7 @@ prep_lock = Lock()
 
 spark = (SparkSession.builder
          .appName("Node-jobs-simultaneous")
+         .config("spark.scheduler.mode", "FAIR")
          .config("spark.eventLog.enabled", "true")
          .config("spark.eventLog.dir", "file:/opt/spark/events")
          .getOrCreate())
