@@ -16,6 +16,8 @@ def create_spark():
     
     spark = (SparkSession.builder
              .appName("StellarClassification")
+             .config("spark.eventLog.enabled", "true")
+             .config("spark.eventLog.dir", "file:/opt/spark/events")
              .getOrCreate())
     spark.sparkContext.setLogLevel("ERROR")
     return spark
@@ -44,15 +46,23 @@ def preprocess(dataset, spark):
         WHERE u > -100 AND g > -100 AND z > -100""")  # noqa: F541
 
     df_filtered = StringIndexer(
-    inputCol='class',
-    outputCol='type',
-    handleInvalid='keep').fit(df_filtered).transform(df_filtered)
+        inputCol='class',
+        outputCol='type',
+        handleInvalid='keep').fit(df_filtered).transform(df_filtered)
+
+    #print("Partitions before repartition:", df_filtered.rdd.getNumPartitions())
+    df_filtered = df_filtered.repartition(6).cache()
+    #print("Partitions after repartition: ", df_filtered.rdd.getNumPartitions())
+    
+    # Used to show labels
+    #df_filtered.select("class", "type").distinct().orderBy("type").show()
 
     df_filtered = df_filtered.drop('class')
 
     required_feature = ['u', 'g', 'r', 'i', 'z', 'redshift', 'u_g', 'g_r', 'r_i', 'i_z']
     assembler = VectorAssembler(inputCols=required_feature, outputCol='features')
     transformed_data = assembler.transform(df_filtered)
+
 
     # Add an ID as help for later
     transformed_data_id = transformed_data.withColumn("row_id", F.monotonically_increasing_id())
@@ -74,25 +84,43 @@ def preprocess(dataset, spark):
 
     return train_df, test_df
 
-def random_forest_classifier(train): 
-    train_df = train
-    rf = RandomForestClassifier(labelCol="type", featuresCol="features")
-    model = rf.fit(train_df)
-    return model
-
 
 #def logistic_regression_classifier(train, test):        # Mika
-#def random_forest_classifier(train, test):              # Ieva
+
+def random_forest_classifier(train, test):
+
+    rf = RandomForestClassifier(labelCol="type", featuresCol="features", seed=42)
+
+    # keep training time
+    start = time.time()
+    model = rf.fit(train)
+    train_time = time.time() - start
+
+    preds = model.transform(test)
+
+    # evaluation metrics
+    metrics = {}
+    for metric in ["accuracy", "f1"]:
+        evaluator = MulticlassClassificationEvaluator(labelCol="type", predictionCol="prediction", metricName=metric)
+        metrics[metric] = evaluator.evaluate(preds)
+    
+    result = {"model": "Random Forest (baseline)","accuracy": metrics["accuracy"],"f1": metrics["f1"],"train_time": train_time}
+    
+    print(f"\n{'Model':<25}{'Accuracy':>10}{'F1':>10}{'Train (s)':>12}")
+    print(f"{result['model']:<25}{result['accuracy']:>10.4f}{result['f1']:>10.4f}{result['train_time']:>12.1f}")
+    
+    # confusion matrix 
+    preds.groupBy("type").pivot("prediction").count().orderBy("type").show() # rows = true class, columns = predicted class
+    
+    return model, preds, result
 
 def mlp_classifier(train, test):                         # Mika
-   
     
     n_classes = train.union(test).select("type").distinct().count()
 
     scaler = StandardScaler(inputCol="features", outputCol="scaled", withMean=True, withStd=True)
 
-  
-    mlp = MultilayerPerceptronClassifier(featuresCol="scaled", labelCol="type", layers=[6, 16, 8, n_classes],seed=42)
+    mlp = MultilayerPerceptronClassifier(featuresCol="scaled", labelCol="type", layers=[10, 16, 8, n_classes],seed=42)
 
     pipeline = Pipeline(stages=[scaler, mlp])
 
@@ -128,7 +156,8 @@ def main():
     spark = create_spark()
     df = load_data(spark)
     train_df, test_df = preprocess(df, spark)
-    rf_model = random_forest_classifier(train_df)
+    random_forest_classifier(train_df, test_df)
+    mlp_classifier(train_df, test_df)
 
     spark.stop()
     
