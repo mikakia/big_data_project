@@ -1,7 +1,6 @@
 import time
 import warnings
 
-from pyspark.ml import Pipeline
 from pyspark.ml.classification import (
     MultilayerPerceptronClassifier,
     RandomForestClassifier,
