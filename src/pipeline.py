@@ -89,9 +89,9 @@ def preprocess(dataset, spark):
 
 
 
-def random_forest_classifier(train, test, tune=False):
+def random_forest_classifier(train, test, tune=False, numTrees=20, maxDepth=5, best=False):
 
-    rf = RandomForestClassifier(labelCol="type", featuresCol="features", seed=42)
+    rf = RandomForestClassifier(labelCol="type", featuresCol="features", seed=42, numTrees=numTrees, maxDepth=maxDepth)
 
     # keep training time 
     start = time.time()
@@ -110,7 +110,7 @@ def random_forest_classifier(train, test, tune=False):
         evaluator = MulticlassClassificationEvaluator(labelCol="type", predictionCol="prediction", metricName=metric)
         metrics[metric] = evaluator.evaluate(preds)
 
-    name = "Random Forest (tuned)" if tune else "Random Forest (baseline)"
+    name = "Random Forest (tuned)" if tune or best else "Random Forest (baseline)"
     result = {"model": name, "accuracy": metrics["accuracy"], "f1": metrics["f1"], "train_time": train_time}
 
     print(f"\n{'Model':<25}{'Accuracy':>10}{'F1':>10}{'Train (s)':>12}")
@@ -124,7 +124,7 @@ def random_forest_classifier(train, test, tune=False):
 
     return model, preds, result
 
-def mlp_classifier(train, test, tune=False):                 # Mika
+def mlp_classifier(train, test, tune=False, layers=[10, 16, 8, 3], maxIter=100, best=False):                 # Mika
 
     n_classes = train.union(test).select("type").distinct().count()
 
@@ -137,7 +137,7 @@ def mlp_classifier(train, test, tune=False):                 # Mika
     test_scaled = scaler_model.transform(test)
 
     mlp = MultilayerPerceptronClassifier(featuresCol="scaled", labelCol="type",
-                                         layers=[10, 16, 8, n_classes], seed=42)
+                                         layers=layers, maxIter=maxIter, seed=42)
 
     if tune:
         cv_model = fine_tune(mlp,3).fit(train_scaled)
@@ -155,7 +155,7 @@ def mlp_classifier(train, test, tune=False):                 # Mika
         evaluator = MulticlassClassificationEvaluator(labelCol="type", predictionCol="prediction", metricName=metric)
         metrics[metric] = evaluator.evaluate(preds)
 
-    name = "MLP (tuned)" if tune else "MLP (baseline)"
+    name = "MLP (tuned)" if tune or best else "MLP (baseline)"
     result = {"model": name, "accuracy": metrics["accuracy"], "f1": metrics["f1"], "train_time": train_time}
 
     print(f"Number of classes: {n_classes}")
@@ -200,9 +200,11 @@ def main():
     df = load_data(spark)
     train_df, test_df = preprocess(df, spark)
     random_forest_classifier(train_df, test_df)              # baseline
-    random_forest_classifier(train_df, test_df, tune=True)   # grid search
+    random_forest_classifier(train_df, test_df, numTrees=100, maxDepth=15, best=True) # best
+    #random_forest_classifier(train_df, test_df, tune=True)   # grid search
     mlp_classifier(train_df, test_df)                        # baseline
-    mlp_classifier(train_df, test_df, tune=True)             # grid search
+    mlp_classifier(train_df, test_df, layers=[10, 64, 32, 3], maxIter=200, best=True) # best
+    #mlp_classifier(train_df, test_df, tune=True)             # grid search
 
     spark.stop()
     
