@@ -34,8 +34,9 @@ def run_node(node):
 
     print(f"\n NODE: {node} | Train rows: {train_df.count()} | Test rows: {test_df.count()} | Total rows: {train_df.count() + test_df.count()} | Time: {time.time() - start:.1f} s  ")
     df.groupBy("class").count().show()
-    _, _, rf = random_forest_classifier(train_df, test_df)
-    _, _, mlp = mlp_classifier(train_df, test_df)
+    _, _, rf = random_forest_classifier(train_df, test_df, numTrees=100, maxDepth=15)
+    n_classes = train_df.union(test_df).select("type").distinct().count()
+    _, _, mlp = mlp_classifier(train_df, test_df, layers=[10, 64, 32, n_classes], maxIter=200)
 
     return node, rf, mlp, time.time() - start
 
