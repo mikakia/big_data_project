@@ -51,40 +51,30 @@ def preprocess(dataset, spark):
         outputCol='type',
         handleInvalid='keep').fit(df_filtered).transform(df_filtered)
 
-    #print("Partitions before repartition:", df_filtered.rdd.getNumPartitions())
-    df_filtered = df_filtered.repartition(6).cache()
-    #print("Partitions after repartition: ", df_filtered.rdd.getNumPartitions())
-    
-    # Used to show labels
-    #df_filtered.select("class", "type").distinct().orderBy("type").show()
+    required_feature = ['u', 'g', 'r', 'i', 'z', 'redshift',
+                        'u_g', 'g_r', 'r_i', 'i_z']
 
-    df_filtered = df_filtered.drop('class')
-
-    required_feature = ['u', 'g', 'r', 'i', 'z', 'redshift', 'u_g', 'g_r', 'r_i', 'i_z']
     assembler = VectorAssembler(inputCols=required_feature, outputCol='features')
-    transformed_data = assembler.transform(df_filtered)
 
+    train_df = None
+    test_df = None
 
-    # Add an ID as help for later
-    transformed_data_id = transformed_data.withColumn("row_id", F.monotonically_increasing_id())
+    for label in [0.0, 1.0, 2.0]:
+        one_class = (df_filtered
+                     .filter(df_filtered['type'] == label)
+                     .orderBy(*required_feature)
+                     .cache())
+        one_class.count()
 
-    # Fractions per label (stratified sampling)
-    train_fractions = {
-        0.0 : 0.8,
-        1.0 : 0.8,
-        2.0 : 0.8
-    }
+        train, test = one_class.randomSplit([0.8, 0.2], seed=42)
 
-    # Sample training set
-    train_df = transformed_data_id.sampleBy('type', fractions=train_fractions, seed=42)
-    # Get remaining rows for the test set (0.2 per class)
-    test_df = transformed_data_id.join(train_df, on="row_id", how='left_anti')
+        train_df = train if train_df is None else train_df.unionByName(train)
+        test_df = test if test_df is None else test_df.unionByName(test)
 
-    train_df = train_df.drop('row_id')
-    test_df = test_df.drop('row_id')
+    train_df = assembler.transform(train_df.drop('class')).repartition(6).cache()
+    test_df = assembler.transform(test_df.drop('class')).repartition(6).cache()
 
     return train_df, test_df
-
 
 
 
