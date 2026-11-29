@@ -2,12 +2,15 @@ import time
 import warnings
 
 from pyspark.ml import Pipeline
-from pyspark.ml.classification import MultilayerPerceptronClassifier
+from pyspark.ml.classification import (
+    MultilayerPerceptronClassifier,
+    RandomForestClassifier,
+)
 from pyspark.ml.evaluation import MulticlassClassificationEvaluator
 from pyspark.ml.feature import StandardScaler, StringIndexer, VectorAssembler
+from pyspark.ml.tuning import CrossValidator, ParamGridBuilder
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.ml.classification import RandomForestClassifier
 
 warnings.filterwarnings("ignore")
 
@@ -23,8 +26,7 @@ def create_spark():
     return spark
                
 def load_data(spark):
-    #base = "file:///Users/tsampikakiaourtzi/projects/big_data_project/data/"     #for Mika
-                             
+                         
     base = "file:///opt/spark/work-dir/data/"
 
     p1 = spark.read.csv(f"{base}master", header=True, inferSchema=True)
@@ -85,15 +87,19 @@ def preprocess(dataset, spark):
     return train_df, test_df
 
 
-#def logistic_regression_classifier(train, test):        # Mika
 
-def random_forest_classifier(train, test):
+
+def random_forest_classifier(train, test, tune=False):
 
     rf = RandomForestClassifier(labelCol="type", featuresCol="features", seed=42)
 
-    # keep training time
+    # keep training time 
     start = time.time()
-    model = rf.fit(train)
+    if tune:
+        cv_model = fine_tune(rf, 3).fit(train)
+        model = cv_model.bestModel
+    else:
+        model = rf.fit(train)
     train_time = time.time() - start
 
     preds = model.transform(test)
@@ -103,34 +109,45 @@ def random_forest_classifier(train, test):
     for metric in ["accuracy", "f1"]:
         evaluator = MulticlassClassificationEvaluator(labelCol="type", predictionCol="prediction", metricName=metric)
         metrics[metric] = evaluator.evaluate(preds)
-    
-    result = {"model": "Random Forest (baseline)","accuracy": metrics["accuracy"],"f1": metrics["f1"],"train_time": train_time}
-    
+
+    name = "Random Forest (tuned)" if tune else "Random Forest (baseline)"
+    result = {"model": name, "accuracy": metrics["accuracy"], "f1": metrics["f1"], "train_time": train_time}
+
     print(f"\n{'Model':<25}{'Accuracy':>10}{'F1':>10}{'Train (s)':>12}")
     print(f"{result['model']:<25}{result['accuracy']:>10.4f}{result['f1']:>10.4f}{result['train_time']:>12.1f}")
-    
+
+    if tune:
+        print(f"Best params: numTrees={len(model.trees)}, maxDepth={model.getOrDefault('maxDepth')}")
+
     # confusion matrix 
-    preds.groupBy("type").pivot("prediction").count().orderBy("type").show() # rows = true class, columns = predicted class
-    
+    preds.groupBy("type").pivot("prediction").count().orderBy("type").fillna(0).show() # rows = true class, columns = predicted class
+
     return model, preds, result
 
-def mlp_classifier(train, test):                         # Mika
-    
+def mlp_classifier(train, test, tune=False):                 # Mika
+
     n_classes = train.union(test).select("type").distinct().count()
 
-    scaler = StandardScaler(inputCol="features", outputCol="scaled", withMean=True, withStd=True)
-
-    mlp = MultilayerPerceptronClassifier(featuresCol="scaled", labelCol="type", layers=[10, 16, 8, n_classes],seed=42)
-
-    pipeline = Pipeline(stages=[scaler, mlp])
-
-    # keep training time
+    # keep training time 
     start = time.time()
-    model = pipeline.fit(train)
+
+    scaler_model = StandardScaler(inputCol="features", outputCol="scaled",
+                                  withMean=True, withStd=True).fit(train)
+    train_scaled = scaler_model.transform(train)
+    test_scaled = scaler_model.transform(test)
+
+    mlp = MultilayerPerceptronClassifier(featuresCol="scaled", labelCol="type",
+                                         layers=[10, 16, 8, n_classes], seed=42)
+
+    if tune:
+        cv_model = fine_tune(mlp,3).fit(train_scaled)
+        model = cv_model.bestModel
+    else:
+        model = mlp.fit(train_scaled)
     train_time = time.time() - start
 
     # predictions
-    preds = model.transform(test)
+    preds = model.transform(test_scaled)
 
     # evaluation metrics
     metrics = {}
@@ -138,26 +155,54 @@ def mlp_classifier(train, test):                         # Mika
         evaluator = MulticlassClassificationEvaluator(labelCol="type", predictionCol="prediction", metricName=metric)
         metrics[metric] = evaluator.evaluate(preds)
 
-    result = {"model": "MLP (baseline)","accuracy": metrics["accuracy"],"f1": metrics["f1"],"train_time": train_time}
+    name = "MLP (tuned)" if tune else "MLP (baseline)"
+    result = {"model": name, "accuracy": metrics["accuracy"], "f1": metrics["f1"], "train_time": train_time}
 
     print(f"Number of classes: {n_classes}")
     print(f"\n{'Model':<18}{'Accuracy':>10}{'F1':>10}{'Train (s)':>12}")
     print(f"{result['model']:<18}{result['accuracy']:>10.4f}{result['f1']:>10.4f}{result['train_time']:>12.1f}")
 
+    if tune:
+        print(f"Best params: layers={model.getLayers()}, maxIter={model.getMaxIter()}")
+
     # confusion matrix 
-    preds.groupBy("type").pivot("prediction").count().orderBy("type").show() # rows = true class, columns = predicted class
+    preds.groupBy("type").pivot("prediction").count().orderBy("type").fillna(0).show() # rows = true class, columns = predicted class
+
 
     return model, preds, result
     
     
-#def evaluate(): 
+def fine_tune(model, folds):
+
+    if isinstance(model, MultilayerPerceptronClassifier):
+        paramGrid = (ParamGridBuilder()
+                     .addGrid(model.layers, [[10, 16, 8, 3], [10, 32, 16, 3], [10, 64, 32, 3]])
+                     .addGrid(model.maxIter, [100, 200])
+                     .build())
+
+    elif isinstance(model, RandomForestClassifier):
+        paramGrid = (ParamGridBuilder()
+                     .addGrid(model.numTrees, [20, 50, 100])
+                     .addGrid(model.maxDepth, [5, 10, 15])
+                     .build())
+
+    else:
+        print("Unsupported model type for fine-tuning.") 
+
+    return CrossValidator(estimator=model,
+                          estimatorParamMaps=paramGrid,
+                          evaluator=MulticlassClassificationEvaluator(labelCol="type", predictionCol="prediction", metricName="f1"),
+                          numFolds=folds,
+                          seed=42) 
     
 def main(): 
     spark = create_spark()
     df = load_data(spark)
     train_df, test_df = preprocess(df, spark)
-    random_forest_classifier(train_df, test_df)
-    mlp_classifier(train_df, test_df)
+    random_forest_classifier(train_df, test_df)              # baseline
+    random_forest_classifier(train_df, test_df, tune=True)   # grid search
+    mlp_classifier(train_df, test_df)                        # baseline
+    mlp_classifier(train_df, test_df, tune=True)             # grid search
 
     spark.stop()
     
